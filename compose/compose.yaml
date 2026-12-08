@@ -21,6 +21,23 @@ services:
       retries: 20
       start_period: 10s
 
+  localstack:
+    image: localstack/localstack:${LOCALSTACK_TAG:-4.14.0}
+    environment:
+      SERVICES: s3,sns,sqs
+      SKIP_SSL_CERT_DOWNLOAD: 1
+      DISABLE_EVENTS: 1
+    ports:
+      - "${LOCALSTACK_PORT:-4566}:4566"
+    volumes:
+      - ./localstack/init/ready.d:/etc/localstack/init/ready.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/init/ready | grep -q '\"completed\": true'"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 20s
+
   healthcheck-probe:
     image: eclipse-temurin:${HEALTHCHECK_JDK_TAG:-25-jdk}
     command: ["javac", "--release", "25", "-d", "/probe", "/healthcheck/HealthCheck.java"]
@@ -109,12 +126,20 @@ services:
     platform: linux/amd64
     environment:
       REGULATORY_API_URL: http://regulatory-api:8080
+      AWS_ENDPOINT_URL: http://localstack:4566
+      AWS_REGION: us-east-1
+      AWS_ACCESS_KEY_ID: test
+      AWS_SECRET_ACCESS_KEY: test
+      REGULATORY_FILES_BUCKET: grace-grc-regulatory-files
+      REGULATION_INGESTED_TOPIC_ARN: arn:aws:sns:us-east-1:000000000000:regulation-ingested
     ports:
       - "${REGULATORY_INGESTION_SERVICE_PORT:-8081}:8080"
     volumes:
       - healthcheck-probe:/healthcheck:ro
     depends_on:
       regulatory-api:
+        condition: service_healthy
+      localstack:
         condition: service_healthy
       healthcheck-probe:
         condition: service_completed_successfully
