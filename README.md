@@ -40,7 +40,7 @@ docker compose down
 | `control-api` | `ghcr.io/grace-grc/control-api` | `8083` | `postgres` (healthy); uses schema `controls` of the `controls` database |
 | `control-mapping-api` | `ghcr.io/grace-grc/control-mapping-api` | `8084` | `postgres` (healthy); uses schema `control_mappings` of the `controls` database |
 | `regulatory-ingestion-service` | `ghcr.io/grace-grc/regulatory-ingestion-service` | `8081` | `regulatory-api` (healthy), called at `http://regulatory-api:8080` |
-| `admin-console-service` | `ghcr.io/grace-grc/admin-console-service` | `8082` | `regulatory-ingestion-service`, `control-api` and `control-mapping-api` (healthy), called at `http://regulatory-ingestion-service:8080`, `http://control-api:8080` and `http://control-mapping-api:8080` |
+| `admin-console-service` | `ghcr.io/grace-grc/admin-console-service` | `8082` | `regulatory-ingestion-service`, `regulatory-api`, `control-api` and `control-mapping-api` (healthy), called at `http://regulatory-ingestion-service:8080`, `http://regulatory-api:8080` (edits), `http://control-api:8080` and `http://control-mapping-api:8080` |
 | `admin-console-ui` | `ghcr.io/grace-grc/admin-console-ui` | `4200` | `admin-console-service` (healthy); nginx sends `/api` to `http://admin-console-service:8080` |
 
 ```bash
@@ -54,12 +54,16 @@ curl http://localhost:8080/api/v1/authorities
 The admin console service serves the dashboard API on port `8082`. `GET /api/dashboard` returns
 everything the admin console shows in one call: the authorities with their frameworks, files,
 requirement trees, mapped controls and coverage, and the control library. The service reads the
-ingestion service, control-api and control-mapping-api in parallel to build it.
+ingestion service, control-api and control-mapping-api in parallel to build it. Creates and deletes of
+regulatory data go through the ingestion service; edits (`PUT`) go straight to the Regulatory API.
 
 ```bash
 curl -i -H 'Content-Type: application/json' \
   -d '{"name":"Financial Conduct Authority","jurisdiction":"UK"}' \
   http://localhost:8082/api/dashboard/authorities
+curl -i -X PUT -H 'Content-Type: application/json' \
+  -d '{"name":"Financial Conduct Authority","jurisdiction":"UK","enabled":false}' \
+  http://localhost:8082/api/dashboard/authorities/<authority id>
 curl http://localhost:8082/api/dashboard
 ```
 
@@ -115,8 +119,8 @@ docker compose up -d --wait
 
 To run a specific release, set the tag in `compose/.env` (for example `REGULATORY_API_TAG=0.1.0` or
 `CONTROL_API_TAG=0.1.0`, `CONTROL_MAPPING_API_TAG=0.1.0`, `REGULATORY_INGESTION_SERVICE_TAG=0.1.0`, `ADMIN_CONSOLE_SERVICE_TAG=0.1.0`, `ADMIN_CONSOLE_UI_TAG=0.1.0`).
-The published Java images are `linux/amd64`; on Apple silicon they run under emulation and start more
-slowly. The UI image is published for `linux/amd64` and `linux/arm64`.
+The published Java images are `linux/amd64`; `compose.yaml` sets `platform: linux/amd64` on the Java
+services so Docker pulls and runs them on Apple silicon too, under emulation (they start more slowly). The UI image is published for `linux/amd64` and `linux/arm64`.
 
 ### Healthchecks
 The service images have no shell, `curl` or `wget`, and their Java runtime cannot run a `.java`

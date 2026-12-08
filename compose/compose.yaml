@@ -31,6 +31,7 @@ services:
 
   regulatory-api:
     image: ${REGULATORY_API_IMAGE:-ghcr.io/grace-grc/regulatory-api}:${REGULATORY_API_TAG:-latest}
+    platform: linux/amd64
     environment:
       REGULATORY_DB_HOST: postgres
       REGULATORY_DB_PORT: 5432
@@ -55,6 +56,7 @@ services:
 
   control-api:
     image: ${CONTROL_API_IMAGE:-ghcr.io/grace-grc/control-api}:${CONTROL_API_TAG:-latest}
+    platform: linux/amd64
     environment:
       CONTROL_DB_HOST: postgres
       CONTROL_DB_PORT: 5432
@@ -79,6 +81,7 @@ services:
 
   control-mapping-api:
     image: ${CONTROL_MAPPING_API_IMAGE:-ghcr.io/grace-grc/control-mapping-api}:${CONTROL_MAPPING_API_TAG:-latest}
+    platform: linux/amd64
     environment:
       CONTROL_MAPPING_DB_HOST: postgres
       CONTROL_MAPPING_DB_PORT: 5432
@@ -103,6 +106,7 @@ services:
 
   regulatory-ingestion-service:
     image: ${REGULATORY_INGESTION_SERVICE_IMAGE:-ghcr.io/grace-grc/regulatory-ingestion-service}:${REGULATORY_INGESTION_SERVICE_TAG:-latest}
+    platform: linux/amd64
     environment:
       REGULATORY_API_URL: http://regulatory-api:8080
     ports:
@@ -123,10 +127,12 @@ services:
 
   admin-console-service:
     image: ${ADMIN_CONSOLE_SERVICE_IMAGE:-ghcr.io/grace-grc/admin-console-service}:${ADMIN_CONSOLE_SERVICE_TAG:-latest}
+    platform: linux/amd64
     environment:
       REGULATORY_INGESTION_SERVICE_URL: http://regulatory-ingestion-service:8080
       CONTROL_API_URL: http://control-api:8080
       CONTROL_MAPPING_API_URL: http://control-mapping-api:8080
+      REGULATORY_API_URL: http://regulatory-api:8080
     ports:
       - "${ADMIN_CONSOLE_SERVICE_PORT:-8082}:8080"
     volumes:
@@ -137,6 +143,8 @@ services:
       control-api:
         condition: service_healthy
       control-mapping-api:
+        condition: service_healthy
+      regulatory-api:
         condition: service_healthy
       healthcheck-probe:
         condition: service_completed_successfully
