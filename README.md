@@ -3,7 +3,7 @@
 Local development environment for GRaCe-GRC: one Docker Compose setup with the databases and the
 services.
 
-> **Status:** PostgreSQL, the Regulatory API, the Control API, the Control Mapping API, the regulatory ingestion service, the admin console service and the admin console UI. No SQS, SNS or S3 yet.
+> **Status:** PostgreSQL, LocalStack (S3, SNS and SQS), the Regulatory API, the Control API, the Control Mapping API, the regulatory ingestion service, the admin console service and the admin console UI.
 
 ## Layout
 
@@ -13,11 +13,12 @@ services.
 | `compose/compose.build.yaml` | Override that runs locally built images instead of the published ones |
 | `compose/.env.example` | Configuration defaults |
 | `compose/postgres/init/` | Scripts that create the databases and users on first start |
+| `compose/localstack/init/ready.d/` | Script that creates the bucket, topic and queues every time LocalStack starts |
 | `compose/healthcheck/` | Probe used by the Java services' healthchecks |
 
 ## Prerequisites
 - Docker with Docker Compose v2 (`docker compose version`)
-- Ports `5432`, `8080`, `8081`, `8082`, `8083`, `8084` and `4200` free, or other ports set in `compose/.env`
+- Ports `5432`, `4566`, `8080`, `8081`, `8082`, `8083`, `8084` and `4200` free, or other ports set in `compose/.env`
 
 ## Start and stop
 Run every command from the `compose` folder:
@@ -36,10 +37,11 @@ docker compose down
 | Service | Image | Port | Depends on |
 |---|---|---|---|
 | `postgres` | `postgres:18-alpine` | `5432` | |
+| `localstack` | `localstack/localstack:4.14.0` | `4566` | S3, SNS and SQS ([ADR 0008](https://github.com/GRaCe-GRC/GRaCe-GRC-docs/blob/main/adr/0008-localstack-in-the-sandbox.md)) |
 | `regulatory-api` | `ghcr.io/grace-grc/regulatory-api` | `8080` | `postgres` (healthy) |
 | `control-api` | `ghcr.io/grace-grc/control-api` | `8083` | `postgres` (healthy); uses schema `controls` of the `controls` database |
 | `control-mapping-api` | `ghcr.io/grace-grc/control-mapping-api` | `8084` | `postgres` (healthy); uses schema `control_mappings` of the `controls` database |
-| `regulatory-ingestion-service` | `ghcr.io/grace-grc/regulatory-ingestion-service` | `8081` | `regulatory-api` (healthy), called at `http://regulatory-api:8080` |
+| `regulatory-ingestion-service` | `ghcr.io/grace-grc/regulatory-ingestion-service` | `8081` | `regulatory-api` (healthy), called at `http://regulatory-api:8080`; `localstack` (healthy), reached at `http://localstack:4566` |
 | `admin-console-service` | `ghcr.io/grace-grc/admin-console-service` | `8082` | `regulatory-ingestion-service`, `regulatory-api`, `control-api` and `control-mapping-api` (healthy), called at `http://regulatory-ingestion-service:8080`, `http://regulatory-api:8080` (edits), `http://control-api:8080` and `http://control-mapping-api:8080` |
 | `admin-console-ui` | `ghcr.io/grace-grc/admin-console-ui` | `4200` | `admin-console-service` (healthy); nginx sends `/api` to `http://admin-console-service:8080` |
 
@@ -92,6 +94,63 @@ curl -i -H 'Content-Type: application/json' \
   http://localhost:8084/api/v1/control-mappings
 curl 'http://localhost:8084/api/v1/control-mappings?requirementId=<requirement id>'
 ```
+
+## LocalStack (S3, SNS and SQS)
+LocalStack emulates the AWS services of the file intake
+([design note](https://github.com/GRaCe-GRC/GRaCe-GRC-docs/blob/main/systems/control-mapping/file-intake.md)).
+It is pinned to `4.14.0`, the last community image that runs without an auth token, and makes no
+outbound calls (`SKIP_SSL_CERT_DOWNLOAD=1`, `DISABLE_EVENTS=1`). On every start,
+`compose/localstack/init/ready.d/01-regulatory-files.sh` creates:
+
+| Resource | Name | Settings |
+|---|---|---|
+| S3 bucket | `grace-grc-regulatory-files` | Versioning enabled |
+| SNS topic | `regulation-ingested` | `arn:aws:sns:us-east-1:000000000000:regulation-ingested` |
+| SQS queue | `regulatory-engine-regulation-ingested` | Subscribed to the topic with raw message delivery; dead-letter queue after 5 receives |
+| SQS queue | `regulatory-engine-regulation-ingested-dlq` | Dead-letter queue |
+
+The healthcheck passes once the script has finished (`/_localstack/init/ready` reports
+`"completed": true`), so services that depend on a healthy `localstack` start after the resources
+exist.
+
+The regulatory ingestion service gets these settings in `compose.yaml`:
+
+| Variable | Value |
+|---|---|
+| `AWS_ENDPOINT_URL` | `http://localstack:4566` |
+| `AWS_REGION` | `us-east-1` |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | `test` (LocalStack accepts any; not secrets) |
+| `REGULATORY_FILES_BUCKET` | `grace-grc-regulatory-files` |
+| `REGULATION_INGESTED_TOPIC_ARN` | `arn:aws:sns:us-east-1:000000000000:regulation-ingested` |
+
+`000000000000` is LocalStack's fixed local account.
+
+Use the AWS CLI inside the container (`awslocal` points it at LocalStack):
+
+```bash
+docker compose exec localstack awslocal s3 ls
+docker compose exec localstack awslocal s3 ls s3://grace-grc-regulatory-files --recursive
+docker compose exec localstack awslocal s3api get-bucket-versioning --bucket grace-grc-regulatory-files
+docker compose exec localstack awslocal sns list-subscriptions
+docker compose exec localstack awslocal sqs list-queues
+docker compose exec localstack awslocal sqs receive-message \
+  --queue-url http://localhost:4566/000000000000/regulatory-engine-regulation-ingested \
+  --wait-time-seconds 5 --message-attribute-names All
+```
+
+`receive-message` does not delete the message: it becomes visible again after the visibility timeout
+and moves to the dead-letter queue after 5 receives. Delete it with `awslocal sqs delete-message`
+and the `ReceiptHandle` from the output. To publish a test message:
+
+```bash
+docker compose exec localstack awslocal sns publish \
+  --topic-arn arn:aws:sns:us-east-1:000000000000:regulation-ingested \
+  --message '{"eventType":"RegulationIngested"}'
+```
+
+LocalStack keeps its state in memory: when the `localstack` container restarts, the bucket, topic and
+queues are created again empty, while PostgreSQL still has the `files` rows. Reset both together
+with `docker compose down -v`.
 
 ## Walkthrough
 
@@ -165,6 +224,8 @@ cp .env.example .env
 | `REGULATORY_API_DB_PASSWORD` | `regulatory_api` | Password of the `regulatory_api` user |
 | `CONTROL_API_DB_PASSWORD` | `control_api` | Password of the `control_api` user |
 | `CONTROL_MAPPING_API_DB_PASSWORD` | `control_mapping_api` | Password of the `control_mapping_api` user |
+| `LOCALSTACK_TAG` | `4.14.0` | LocalStack image tag (keep `4.14.0`: later tags need an auth token) |
+| `LOCALSTACK_PORT` | `4566` | LocalStack port on your machine |
 | `HEALTHCHECK_JDK_TAG` | `25-jdk` | `eclipse-temurin` image that compiles the healthcheck probe |
 | `REGULATORY_API_IMAGE` | `ghcr.io/grace-grc/regulatory-api` | Regulatory API image |
 | `REGULATORY_API_TAG` | `latest` | Regulatory API image tag |
@@ -219,7 +280,8 @@ docker compose exec -e PGPASSWORD=regulatory_api postgres \
 JDBC URL for a service running on your machine: `jdbc:postgresql://localhost:5432/regulatory`
 
 ## Reset the data
-Removing the volume deletes all data; the next start creates the databases again.
+Removing the volume deletes all data; the next start creates the databases and the LocalStack
+resources again.
 
 ```bash
 docker compose down -v
