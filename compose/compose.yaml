@@ -121,6 +121,24 @@ services:
       retries: 10
       start_period: 90s
 
+  seed:
+    image: eclipse-temurin:${HEALTHCHECK_JDK_TAG:-25-jdk}
+    command: ["java", "/seed/Seed.java"]
+    environment:
+      REGULATORY_API_URL: http://regulatory-api:8080
+      CONTROL_API_URL: http://control-api:8080
+      CONTROL_MAPPING_API_URL: http://control-mapping-api:8080
+    volumes:
+      - ./seed:/seed:ro
+    depends_on:
+      regulatory-api:
+        condition: service_healthy
+      control-api:
+        condition: service_healthy
+      control-mapping-api:
+        condition: service_healthy
+    restart: "no"
+
   regulatory-ingestion-service:
     image: ${REGULATORY_INGESTION_SERVICE_IMAGE:-ghcr.io/grace-grc/regulatory-ingestion-service}:${REGULATORY_INGESTION_SERVICE_TAG:-latest}
     platform: linux/amd64
@@ -189,6 +207,9 @@ services:
     depends_on:
       admin-console-service:
         condition: service_healthy
+      seed:
+        condition: service_completed_successfully
+        required: false
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
       interval: 10s
