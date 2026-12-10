@@ -3,7 +3,7 @@
 Local development environment for GRaCe-GRC: one Docker Compose setup with the databases and the
 services.
 
-> **Status:** PostgreSQL, LocalStack (S3, SNS and SQS), the Regulatory API, the Control API, the Control Mapping API, the regulatory ingestion service, the admin console service and the admin console UI.
+> **Status:** PostgreSQL, LocalStack (S3, SNS and SQS), the Regulatory API, the Control API, the Control Mapping API, the regulatory ingestion service, the admin console service and the admin console UI, with example data.
 
 ## Layout
 
@@ -15,6 +15,7 @@ services.
 | `compose/postgres/init/` | Scripts that create the databases and users on first start |
 | `compose/localstack/init/ready.d/` | Script that creates the bucket, topic and queues every time LocalStack starts |
 | `compose/healthcheck/` | Probe used by the Java services' healthchecks |
+| `compose/seed/` | Example data created on every start when it is missing |
 
 ## Prerequisites
 - Docker with Docker Compose v2 (`docker compose version`)
@@ -32,6 +33,34 @@ docker compose down
 
 `--wait` returns once every service is healthy.
 
+## Example data
+The one-shot `seed` service runs `compose/seed/Seed.java` once the Regulatory API, the Control API and
+the Control Mapping API are healthy. It calls their APIs (not the database), with `createdBy` and
+`reviewedBy` set to `sandbox-seed`, and creates each example only when it is missing. It matches on
+the authority name, framework name, file title, provision reference, group and control reference,
+and the requirement and control pair, so restarting never duplicates anything and data entered by
+hand is kept (an existing `AC` group or `AC-2` control is reused as it is).
+
+| Example | Contents |
+|---|---|
+| U.S. Department of Health and Human Services | HIPAA Security Rule: administrative (164.308) and technical (164.312) safeguards |
+| European Union | GDPR: Articles 5, 25 and 32 |
+| Financial Conduct Authority | SYSC, a framework with no files yet |
+| Control library | NIST SP 800-53 style groups `AC`, `AT`, `AU`, `IA`, `RA` and `SC`, controls such as `AC-2` with the enhancement `AC-2(1)` |
+| Mappings | Between the requirements and controls, in every review state |
+
+Some requirements, controls and mappings are `PENDING`, so the review queue has work, and one
+control and one mapping are `REJECTED`. Coverage shows partly covered files (HIPAA 4 of 5, GDPR 1 of 3).
+The files have no content: upload a PDF from the file page to try the intake.
+
+Start without the examples, or run the seed again by hand:
+
+```bash
+docker compose up -d --wait --scale seed=0
+docker compose run --rm seed
+docker compose logs seed
+```
+
 ## Services
 
 | Service | Image | Port | Depends on |
@@ -43,6 +72,7 @@ docker compose down
 | `control-mapping-api` | `ghcr.io/grace-grc/control-mapping-api` | `8084` | `postgres` (healthy); uses schema `control_mappings` of the `controls` database |
 | `regulatory-ingestion-service` | `ghcr.io/grace-grc/regulatory-ingestion-service` | `8081` | `regulatory-api` (healthy), called at `http://regulatory-api:8080`; `localstack` (healthy), reached at `http://localstack:4566` |
 | `admin-console-service` | `ghcr.io/grace-grc/admin-console-service` | `8082` | `regulatory-ingestion-service`, `regulatory-api`, `control-api` and `control-mapping-api` (healthy), called at `http://regulatory-ingestion-service:8080`, `http://regulatory-api:8080` (edits), `http://control-api:8080` and `http://control-mapping-api:8080` |
+| `seed` | `eclipse-temurin:25-jdk` | | `regulatory-api`, `control-api` and `control-mapping-api` (healthy); exits after creating the example data |
 | `admin-console-ui` | `ghcr.io/grace-grc/admin-console-ui` | `4200` | `admin-console-service` (healthy); nginx sends `/api` to `http://admin-console-service:8080` |
 
 ```bash
@@ -280,8 +310,8 @@ docker compose exec -e PGPASSWORD=regulatory_api postgres \
 JDBC URL for a service running on your machine: `jdbc:postgresql://localhost:5432/regulatory`
 
 ## Reset the data
-Removing the volume deletes all data; the next start creates the databases and the LocalStack
-resources again.
+Removing the volume deletes all data; the next start creates the databases, the LocalStack
+resources and the example data again.
 
 ```bash
 docker compose down -v
